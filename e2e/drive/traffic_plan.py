@@ -11,11 +11,15 @@ one line per batch: ``<batch id> <scenario> <shell-quoted driver args>``.
 
 import argparse
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The run name is the output folder and part of every session id
+# (finres-<run name>-b<N>-<index>-<32 hex>), so it takes only filename- and id-safe characters.
+RUN_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}"
 # Flags the scheduler owns, because every batch needs its own value or the plan must not
 # be able to point a batch at a different deployment than the rest.
 RESERVED_FLAGS = ("--config", "--run-id", "--manifest", "--session-profiles", "--dry-run")
@@ -30,13 +34,19 @@ def _resolve(path, base=REPO_ROOT) -> Path:
     return path if path.is_absolute() else base / path
 
 
-def load(plan_path) -> dict:
+def load(plan_path, batches=None, interval=None) -> dict:
     try:
         plan = json.loads(Path(plan_path).read_text())
     except FileNotFoundError:
         raise PlanError(f"{plan_path} does not exist.") from None
     except json.JSONDecodeError as exc:
         raise PlanError(f"{plan_path} is not valid JSON: {exc}") from None
+    # Overrides shorten or slow the same plan (a trial run) without a second plan file
+    # whose scenarios would drift from this one.
+    if batches is not None:
+        plan["batches"] = batches
+    if interval is not None:
+        plan["interval_seconds"] = interval
     for key, kind in (("interval_seconds", (int, float)), ("batches", int),
                       ("rotation", list), ("scenarios", dict)):
         if not isinstance(plan.get(key), kind) or isinstance(plan.get(key), bool):
@@ -72,8 +82,12 @@ def scenario_for(plan, index: int) -> str:
     return rotation[index % len(rotation)]
 
 
-def expand(plan_path, config_path, out_dir) -> list:
-    plan = load(plan_path)
+def expand(plan_path, config_path, out_dir, run_name, batches=None, interval=None) -> list:
+    if not re.fullmatch(RUN_NAME_PATTERN, run_name or ""):
+        raise PlanError(f"run name {run_name!r} must be 1-40 letters, digits, '-' or '_', "
+                        "starting with a letter or digit: it is the output folder name and "
+                        "part of every session id.")
+    plan = load(plan_path, batches, interval)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     profiles = None
@@ -99,17 +113,19 @@ def expand(plan_path, config_path, out_dir) -> list:
         name = scenario_for(plan, index)
         scenario = plan["scenarios"][name]
         batch = f"b{index + 1:0{width}d}"
+        run_id = f"{run_name}-{batch}"
         args = ["--config", str(config_path)] + list(plan.get("defaults", []))
         args += list(scenario.get("args", []))
         if name in profile_files:
             args += ["--session-profiles", str(profile_files[name])]
-        args += ["--run-id", batch, "--manifest", str(out / f"manifest-{batch}.json")]
-        batches.append({"batch": batch, "scenario": name,
+        args += ["--run-id", run_id, "--manifest", str(out / f"manifest-{batch}.json")]
+        batches.append({"batch": batch, "run_id": run_id, "scenario": name,
                         "start_offset_seconds": index * plan["interval_seconds"],
                         "args": args})
         lines.append(f"{batch} {name} {shlex.join(args)}")
     (out / "plan-manifest.json").write_text(json.dumps({
-        "plan": str(plan_path), "config": str(config_path),
+        "run_name": run_name, "plan": str(plan_path), "config": str(config_path),
+        "session_id_prefix": f"finres-{run_name}-",
         "interval_seconds": plan["interval_seconds"],
         "scenarios": {n: s.get("what", "") for n, s in plan["scenarios"].items()},
         "batches": batches,
@@ -124,17 +140,22 @@ def main(argv=None) -> int:
     for command in ("expand", "interval"):
         p = sub.add_parser(command)
         p.add_argument("--plan", required=True)
+        p.add_argument("--batches", type=int, default=None)
+        p.add_argument("--interval", type=float, default=None)
         if command == "expand":
             p.add_argument("--config", required=True)
             p.add_argument("--out", required=True)
+            p.add_argument("--run-name", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "interval":
-            print(load(args.plan)["interval_seconds"])
+            interval = load(args.plan, args.batches, args.interval)["interval_seconds"]
+            print(int(interval) if float(interval).is_integer() else interval)
         else:
             if not Path(args.config).is_file():
                 raise PlanError(f"--config {args.config} does not exist.")
-            print("\n".join(expand(args.plan, args.config, args.out)))
+            print("\n".join(expand(args.plan, args.config, args.out, args.run_name,
+                                   args.batches, args.interval)))
     except PlanError as exc:
         print(f"plan error: {exc}", file=sys.stderr)
         return 2

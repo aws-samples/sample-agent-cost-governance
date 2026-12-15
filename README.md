@@ -234,7 +234,8 @@ slot, start to start, from a plan file:
 
 ```bash
 e2e/drive/steady_traffic.sh --config config/mine.toml --dry-run    # validate; dry-run one batch per scenario
-caffeinate -i nohup e2e/drive/steady_traffic.sh --config config/mine.toml --name five-hours > /dev/null 2>&1 &
+e2e/drive/steady_traffic.sh --config config/mine.toml --batches 9 --interval 30 --run-name trial   # live trial, ~8 min, 45 sessions
+caffeinate -i nohup e2e/drive/steady_traffic.sh --config config/mine.toml --run-name five-hours > /dev/null 2>&1 &
 tail .runs/five-hours/progress.log
 ```
 
@@ -247,8 +248,9 @@ two compute spans. Every batch is stamped with tenants `acme`, `globex` and `ini
 users `u1` to `u4`. Each scenario has a `what` line explaining it; change the traffic by
 editing the plan, not the script.
 
-Each run writes to its own folder, `.runs/<name>/` (git-ignored; `--name` defaults to
-`traffic-<UTC timestamp>`, and `--out` takes an explicit path instead): `progress.log`,
+`--run-name` (default `traffic-<UTC timestamp>`) names the run. Its sessions' ids start
+with `finres-<run name>-b<N>-`, so they can be found in the console, and its output goes to
+`.runs/<run name>/` (git-ignored; `--out` takes an explicit path instead): `progress.log`,
 `plan-manifest.json` mapping every batch to its scenario, and one log and run manifest per
 batch. The run stops if the machine sleeps or the credentials expire; `caffeinate -i` keeps
 a Mac awake. Every batch is real Bedrock usage in your account, roughly $0.08 per
