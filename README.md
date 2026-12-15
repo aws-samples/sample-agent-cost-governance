@@ -188,9 +188,17 @@ Nothing is visible until the fleet has done some work. One command generates it,
 the same command whether you want two sessions or two hundred:
 
 ```bash
-uv run python -m e2e.drive.activity --sessions 2 --dry-run    # exactly what would be sent, nothing sent
-uv run python -m e2e.drive.activity --sessions 20 --turns 5 --concurrency 5 --manifest run-manifest.json
+uv run python -m e2e.drive.activity --config config/mine.toml --sessions 2 --dry-run    # exactly what would be sent, nothing sent
+uv run python -m e2e.drive.activity --config config/mine.toml --sessions 20 --turns 5 --concurrency 5 --manifest run-manifest.json
 ```
+
+`--config` is the file you passed to `deploy apply`, whatever you named it. The driver reads
+the region, the resource manifest the deployer wrote
+(`.finres/<name_prefix>-<region>.resources.json`), the span log group, the orchestrator's
+inbound auth and the invoke timeout from it, so a shell whose AWS CLI default points at
+another region still drives the right fleet. An explicit flag (`--resource-manifest`,
+`--auth`, `--timeout`, `--log-group`) wins over the config, and `FINRES_CONFIG` can stand in
+for the flag.
 
 Every run writes a **run manifest** — the session ids it used, the steps each turn reported
 taking, the window the traffic occupied — and that file is how you find your own sessions
@@ -205,7 +213,8 @@ For something closer to real usage — ten sessions driven one at a time, spaced
 time, each a different size — pass the shipped session profiles:
 
 ```bash
-uv run python -m e2e.drive.activity --sessions 10 --concurrency 1 --inter-session-delay 60 \
+uv run python -m e2e.drive.activity --config config/mine.toml \
+    --sessions 10 --concurrency 1 --inter-session-delay 60 \
     --session-profiles config/activity-profiles.json --primitives all \
     --run-id lifelike --manifest run-manifest-lifelike.json
 ```
@@ -217,15 +226,33 @@ is one microVM, and a microVM's compute span is emitted only after it stops — 
 measurement window has to run past the last turn by `[runtime].session_timeout_seconds`, 900
 by default.
 
-To keep traffic flowing for hours, `e2e/drive/steady_traffic.sh` starts a batch of sessions
-on a fixed cadence. The defaults are 5 sessions every 2 minutes for 150 batches (5 hours,
-750 sessions); override them with `BATCHES`, `SESSIONS`, `INTERVAL` (seconds) and `TURNS`.
-It writes `progress.log`, one log and one run manifest per batch to `traffic-run/`, which is
-git-ignored. Every batch is real Bedrock usage in your account.
+### Traffic for hours, on a schedule
+
+`--inter-session-delay` spaces sessions out one at a time, end to start. For parallel
+batches on a fixed cadence, `e2e/drive/steady_traffic.sh` starts one driver run per time
+slot, start to start, from a plan file:
+
 ```bash
-nohup e2e/drive/steady_traffic.sh > /dev/null 2>&1 &
-tail traffic-run/progress.log
+e2e/drive/steady_traffic.sh --config config/mine.toml --dry-run    # validate; dry-run one batch per scenario
+caffeinate -i nohup e2e/drive/steady_traffic.sh --config config/mine.toml --name five-hours > /dev/null 2>&1 &
+tail .runs/five-hours/progress.log
 ```
+
+`--plan` defaults to `config/traffic-plan.json`: 150 batches, one every 2 minutes (5 hours,
+730 sessions), rotating through scenarios that each exercise something different. They
+cover the whole fleet over the Runtime data plane and over the agent gateway, intra-turn
+fan-out, single-primitive sessions, the lifelike profiles, free routing and sessions with no
+tenant id. Once an hour, one session idles past the Runtime session timeout so it bills for
+two compute spans. Every batch is stamped with tenants `acme`, `globex` and `initech` and
+users `u1` to `u4`. Each scenario has a `what` line explaining it; change the traffic by
+editing the plan, not the script.
+
+Each run writes to its own folder, `.runs/<name>/` (git-ignored; `--name` defaults to
+`traffic-<UTC timestamp>`, and `--out` takes an explicit path instead): `progress.log`,
+`plan-manifest.json` mapping every batch to its scenario, and one log and run manifest per
+batch. The run stops if the machine sleeps or the credentials expire; `caffeinate -i` keeps
+a Mac awake. Every batch is real Bedrock usage in your account, roughly $0.08 per
+full-fleet turn.
 ## 4. Read the cost
 
 No code here computes a cost. AgentCore enriches each span it vends with `aws.cost.total`,
@@ -332,7 +359,7 @@ requested while the flag is set, so the promise is enforced rather than conventi
 uv run python -m compileall -q agents tools deploy e2e efficiency
 uv run python -m deploy preflight --config config/mine.toml --dry-run   # all 28 probes, calls nothing
 uv run python -m deploy plan      --config config/mine.toml --dry-run   # every stack, every API call
-uv run python -m e2e.drive.activity --sessions 2 --dry-run              # every header and body, sends nothing
+uv run python -m e2e.drive.activity --config config/mine.toml --sessions 2 --dry-run   # every header and body, sends nothing
 uv run python -m efficiency --config config/mine.toml --dry-run         # the scoring plan
 ```
 

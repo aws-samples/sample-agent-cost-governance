@@ -59,7 +59,9 @@ import urllib.request
 import uuid
 
 from agents.common import contract
-from deploy import auth, manifest as resource_manifest
+from pathlib import Path
+
+from deploy import auth, config as deploy_config, manifest as resource_manifest
 from e2e.common import config, manifest as run_manifest
 from e2e.drive import sessions as session_plan
 from e2e.drive.sessions import baggage_header  # re-exported: the ids are target-agnostic
@@ -68,6 +70,8 @@ SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
 
 # The data plane is resolved from the SDK unless overridden, so nothing here pins a host.
 DEFAULT_DP_ENDPOINT = ""
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_TIMEOUT_SECONDS = 300.0
 AGENTCORE_DATA_PLANE = "bedrock-agentcore"
 
 # What the driver sends traffic to. One target, because the orchestrator is the system's
@@ -184,6 +188,14 @@ def build_parser(targets=ALL_TARGETS):
 
     target = parser.add_argument_group("target")
     target.add_argument(
+        "--config",
+        default=os.environ.get("FINRES_CONFIG", ""),
+        help="the deployer's config file (the same one passed to `deploy apply`; any "
+        "name). Supplies the region, the endpoint profile, the resource manifest path, the "
+        "span log group, the orchestrator's inbound auth and the invoke timeout, so none "
+        "is retyped. An explicit flag still wins. Defaults to FINRES_CONFIG.",
+    )
+    target.add_argument(
         "--target",
         choices=list(targets),
         default=os.environ.get("FINRES_DRIVE_TARGET", TARGET_RUNTIME),
@@ -204,13 +216,14 @@ def build_parser(targets=ALL_TARGETS):
     target.add_argument(
         "--auth",
         choices=list(AUTH_MODES),
-        default=contract.DEFAULT_ORCHESTRATOR_AUTH_MODE,
+        default=None,
         help="which credential to carry at the orchestrator's inbound edge, and it must "
         "match what that runtime was created with ([runtime].orchestrator_inbound_auth). "
         f"'{contract.AUTH_MODE_SIGV4}' is the default: InvokeAgentRuntime through the SDK "
         "on the ambient credential chain, with no token minted and no FINRES_OAUTH_* "
         f"variable read. '{contract.AUTH_MODE_OAUTH}' mints a client-credentials token and "
-        "sends it as a bearer token, which is what a JWT-authorized orchestrator needs.",
+        "sends it as a bearer token, which is what a JWT-authorized orchestrator needs. "
+        "Defaults to [runtime].orchestrator_inbound_auth under --config.",
     )
     target.add_argument("--qualifier", default=contract.DEFAULT_ENDPOINT_QUALIFIER)
     target.add_argument(
@@ -234,11 +247,12 @@ def build_parser(targets=ALL_TARGETS):
         "because agent-VM variables are written when the microVM is provisioned.",
     )
     target.add_argument(
-        "--timeout", type=float, default=300.0,
+        "--timeout", type=float, default=None,
         help="seconds one invocation may take, on EITHER credential path: the SDK's read "
              "timeout under --auth sigv4 and the request timeout under --auth oauth. The "
              "transport retries nothing either way, because an agent turn is not "
-             "idempotent and a retried turn is charged twice to one session id.")
+             "idempotent and a retried turn is charged twice to one session id. Defaults "
+             "to [driver].timeout_seconds under --config, else 300.")
 
     output = parser.add_argument_group("output")
     output.add_argument("--manifest", default=run_manifest.DEFAULT_MANIFEST_PATH)
@@ -261,6 +275,44 @@ def build_parser(targets=ALL_TARGETS):
 
 def parse_args(argv=None):
     return build_parser().parse_args(argv)
+
+
+def apply_config(args, environ=None):
+    """Fill every flag the user left unset from ``--config``; return what was applied.
+
+    Explicit flags win. The region is exported as ``AWS_REGION`` because every client this
+    module builds resolves its region from there, and a shell whose CLI default points at
+    another region would otherwise send the whole run to a data plane with no fleet in it.
+    """
+    env = os.environ if environ is None else environ
+    notes = []
+    if args.config:
+        # dry_run=True relaxes only [data].edgar_user_agent, which nothing here reads.
+        cfg = deploy_config.load(args.config, dry_run=True)
+        if env.get("AWS_REGION") and env["AWS_REGION"] != cfg.region:
+            notes.append(f"AWS_REGION was {env['AWS_REGION']!r}; {args.config} sets "
+                         f"{cfg.region!r}, which wins")
+        env["AWS_REGION"] = cfg.region
+        env["AWS_DEFAULT_REGION"] = cfg.region
+        if not args.dry_run:
+            notes.extend(deploy_config.apply_endpoint_overrides(
+                deploy_config.endpoint_overrides(cfg), env))
+        if not args.resource_manifest and not env.get(resource_manifest.MANIFEST_PATH_ENV_VAR):
+            args.resource_manifest = str(REPO_ROOT / deploy_config.resource_manifest_path(cfg))
+        if not args.log_group:
+            args.log_group = cfg.observability.span_log_group
+        if args.auth is None:
+            args.auth = cfg.runtime.orchestrator_inbound_auth
+        if args.timeout is None:
+            args.timeout = float(cfg.driver.timeout_seconds)
+        notes.append(f"config {args.config}: region {cfg.region}, resource manifest "
+                     f"{args.resource_manifest or resource_manifest.default_path()}, "
+                     f"auth {args.auth}, span log group {args.log_group}")
+    if args.auth is None:
+        args.auth = contract.DEFAULT_ORCHESTRATOR_AUTH_MODE
+    if args.timeout is None:
+        args.timeout = DEFAULT_TIMEOUT_SECONDS
+    return notes
 
 
 def resolve_primitives(raw):
@@ -1221,6 +1273,12 @@ def resolve_account(args):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    try:
+        for note in apply_config(args):
+            print(f"[cfg]  {note}")
+    except deploy_config.ConfigError as exc:
+        print(f"\nconfiguration error: {exc}\n", file=sys.stderr)
+        return 2
     if args.dry_run:
         # Enforced, not remembered: deploy/aws.py raises DryRunViolation if any client is
         # requested while this is set, which is what makes the promise a test.

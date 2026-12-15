@@ -1,0 +1,75 @@
+{
+  "note": "Read by e2e/drive/steady_traffic.sh through e2e/drive/traffic_plan.py. One batch starts every interval_seconds, start to start, until batches run out. Batch i runs the insert whose every/offset matches i, else rotation[i % len(rotation)]. defaults apply to every scenario; a scenario's own args are appended after them. A scenario's profiles_pick selects entries of profiles_file by index, one per session.",
+  "interval_seconds": 120,
+  "batches": 150,
+  "profiles_file": "config/activity-profiles.json",
+  "defaults": [
+    "--primitives", "all",
+    "--tenants", "acme,globex,initech",
+    "--users", "u1,u2,u3,u4"
+  ],
+  "rotation": [
+    "full_fleet_runtime",
+    "full_fleet_gateway",
+    "parallel_fanout",
+    "single_primitive",
+    "lifelike_low_medium",
+    "lifelike_high",
+    "free_routing",
+    "unassigned_tenant"
+  ],
+  "inserts": [
+    {"scenario": "idle_gap_two_compute_spans", "every": 30, "offset": 15}
+  ],
+  "scenarios": {
+    "full_fleet_runtime": {
+      "what": "Baseline: every specialist and primitive, dispatched over the Runtime data plane.",
+      "args": ["--sessions", "5", "--concurrency", "5", "--turns", "3",
+               "--require-specialists", "market_data,quant,memo_writer",
+               "--transport", "runtime"]
+    },
+    "full_fleet_gateway": {
+      "what": "Same work, dispatched through the agent gateway: adds the orchestrator's agent-gateway hop.",
+      "args": ["--sessions", "5", "--concurrency", "5", "--turns", "3",
+               "--require-specialists", "market_data,quant,memo_writer",
+               "--transport", "gateway"]
+    },
+    "parallel_fanout": {
+      "what": "Specialists fanned out within a turn: same cost as the baseline, shorter sessions.",
+      "args": ["--sessions", "5", "--concurrency", "5", "--turns", "3",
+               "--require-specialists", "market_data,quant,memo_writer",
+               "--parallel-specialists"]
+    },
+    "single_primitive": {
+      "what": "One specialist per session (memory, gateway+browser, code interpreter), so each primitive's cost reads on its own.",
+      "profiles_pick": [0, 1, 2, 0, 1],
+      "args": ["--sessions", "5", "--concurrency", "5"]
+    },
+    "lifelike_low_medium": {
+      "what": "Small and medium sessions of different shapes.",
+      "profiles_pick": [2, 3, 4, 5, 0],
+      "args": ["--sessions", "5", "--concurrency", "5"]
+    },
+    "lifelike_high": {
+      "what": "Large whole-fleet sessions, three and four turns.",
+      "profiles_pick": [6, 7, 8, 9, 6],
+      "args": ["--sessions", "5", "--concurrency", "5"]
+    },
+    "free_routing": {
+      "what": "No pinned specialists: the orchestrator's model decides what to dispatch.",
+      "args": ["--sessions", "5", "--concurrency", "5", "--turns", "2"]
+    },
+    "unassigned_tenant": {
+      "what": "Two of five sessions carry no tenant id, so they report as unassigned rather than vanish.",
+      "args": ["--sessions", "5", "--concurrency", "5", "--turns", "2",
+               "--require-specialists", "market_data,quant,memo_writer",
+               "--sessions-without-tenant", "2"]
+    },
+    "idle_gap_two_compute_spans": {
+      "what": "One session idles past [runtime].session_timeout_seconds (900 by default) between turns, so it bills for two compute spans. Runs about 17 minutes, overlapping later batches.",
+      "args": ["--sessions", "1", "--turns", "2",
+               "--require-specialists", "market_data,quant,memo_writer",
+               "--idle-gap-after-turn", "0", "--idle-gap-seconds", "960"]
+    }
+  }
+}

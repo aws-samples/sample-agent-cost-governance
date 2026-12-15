@@ -1031,6 +1031,15 @@ FLEET_TAG_KEY = contract.FLEET_TAG_KEY
 ROLE_TAG_KEY = contract.ROLE_TAG_KEY
 
 
+def resource_manifest_path(cfg: Config) -> str:
+    """Where `deploy apply` records what it created, relative to the repo root.
+
+    Needs no account id, so a reader of the manifest (the traffic driver) can find it from
+    the config alone and agree with the deployer about the path by construction.
+    """
+    return f".finres/{cfg.name_prefix}-{cfg.region}.resources.json"
+
+
 def names(cfg: Config, account: str) -> Names:
     prefix = cfg.name_prefix
     return Names(
@@ -1104,5 +1113,5 @@ def names(cfg: Config, account: str) -> Names:
         evaluator_lambda=f"{prefix}-{EVALUATOR_LAMBDA_NAME}",
         # Underscores, no hyphens: CustomEvaluatorName is [a-zA-Z][a-zA-Z0-9_]{0,47}.
         evaluator=f"{prefix}_{EVALUATOR_NAME_SUFFIX}",
-        manifest=f".finres/{prefix}-{cfg.region}.resources.json",
+        manifest=resource_manifest_path(cfg),
     )
