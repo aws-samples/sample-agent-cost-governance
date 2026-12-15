@@ -54,3 +54,6 @@ config/mine.toml
 
 agentcore_cost_governance.egg-info/
 .omni/collector.json
+
+# steady-traffic driver output
+traffic-run/

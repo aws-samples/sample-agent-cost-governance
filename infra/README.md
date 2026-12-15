@@ -1,7 +1,7 @@
 # `infra/` — what each stack owns, and what is API-driven instead
 
 Five plain CloudFormation templates and the three MCP tool schemas. No CDK, no macro, no
-transform: `aws cloudformation deploy` or `python -m deploy apply` is enough, and a reader
+transform: `aws cloudformation deploy` or `uv run python -m deploy apply` is enough, and a reader
 can paste a single resource into their own stack without installing anything.
 
 Deploy order is the file-name order, and it is a real dependency order rather than a

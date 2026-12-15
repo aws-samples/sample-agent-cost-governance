@@ -97,8 +97,7 @@ Source: <https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-t
   stack was created but never recorded. Re-run with `--skip-preflight` in that case, and only
   when the named stack is the one your own failed run created.
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e '.[agents]'
+uv sync --extra agents
 cp config/example.toml config/mine.toml   # then fill in edgar_user_agent
 ```
 
@@ -108,7 +107,7 @@ Not doing this first is the most expensive mistake available here. Run it before
 provisioning anything:
 
 ```bash
-python3 -m deploy preflight --config config/mine.toml
+uv run python -m deploy preflight --config config/mine.toml
 ```
 
 28 probes, every one read-only or non-mutating, each printing its own finding and a GO or
@@ -124,15 +123,15 @@ A pre-assert NO-GO is not cosmetic. Driving a hundred turns into an account whos
 source cannot be read spends money and shows you nothing.
 
 ```bash
-python3 -m deploy preflight --config config/mine.toml --dry-run   # prints all 28, calls nothing
+uv run python -m deploy preflight --config config/mine.toml --dry-run   # prints all 28, calls nothing
 ```
 
 ## 2. Provision
 
 ```bash
-python3 -m deploy plan  --config config/mine.toml            # every stack and every API call
-python3 -m deploy apply --config config/mine.toml            # four stacks, then the control plane
-python3 -m deploy seed  --config config/mine.toml            # one house-style record, one prior workup
+uv run python -m deploy plan  --config config/mine.toml            # every stack and every API call
+uv run python -m deploy apply --config config/mine.toml            # four stacks, then the control plane
+uv run python -m deploy seed  --config config/mine.toml            # one house-style record, one prior workup
 ```
 
 `apply` is idempotent find-then-create: a second run creates nothing and changes nothing
@@ -168,7 +167,7 @@ machine-to-machine app clients — and creates the runtimes on that edge with
 orchestrator's client is deliberately **not** in the orchestrator's own `allowedClients`: a
 self-invocation loop is then refused by the verifier, and not only by the IAM Deny that also
 covers it. With `orchestrator_inbound_auth = "oauth"` the driver is run as
-`python3 -m e2e.drive.activity --auth oauth`, which mints a bearer token instead of signing.
+`uv run python -m e2e.drive.activity --auth oauth`, which mints a bearer token instead of signing.
 
 No client secret is ever written down on that path. `apply` reads the driver's at run time
 into its own environment, and the orchestrator reads its own inside the microVM with
@@ -189,8 +188,8 @@ Nothing is visible until the fleet has done some work. One command generates it,
 the same command whether you want two sessions or two hundred:
 
 ```bash
-python3 -m e2e.drive.activity --sessions 2 --dry-run    # exactly what would be sent, nothing sent
-python3 -m e2e.drive.activity --sessions 20 --turns 5 --concurrency 5 --manifest run-manifest.json
+uv run python -m e2e.drive.activity --sessions 2 --dry-run    # exactly what would be sent, nothing sent
+uv run python -m e2e.drive.activity --sessions 20 --turns 5 --concurrency 5 --manifest run-manifest.json
 ```
 
 Every run writes a **run manifest** — the session ids it used, the steps each turn reported
@@ -206,7 +205,7 @@ For something closer to real usage — ten sessions driven one at a time, spaced
 time, each a different size — pass the shipped session profiles:
 
 ```bash
-python3 -m e2e.drive.activity --sessions 10 --concurrency 1 --inter-session-delay 60 \
+uv run python -m e2e.drive.activity --sessions 10 --concurrency 1 --inter-session-delay 60 \
     --session-profiles config/activity-profiles.json --primitives all \
     --run-id lifelike --manifest run-manifest-lifelike.json
 ```
@@ -218,12 +217,21 @@ is one microVM, and a microVM's compute span is emitted only after it stops — 
 measurement window has to run past the last turn by `[runtime].session_timeout_seconds`, 900
 by default.
 
+To keep traffic flowing for hours, `e2e/drive/steady_traffic.sh` starts a batch of sessions
+on a fixed cadence. The defaults are 5 sessions every 2 minutes for 150 batches (5 hours,
+750 sessions); override them with `BATCHES`, `SESSIONS`, `INTERVAL` (seconds) and `TURNS`.
+It writes `progress.log`, one log and one run manifest per batch to `traffic-run/`, which is
+git-ignored. Every batch is real Bedrock usage in your account.
+```bash
+nohup e2e/drive/steady_traffic.sh > /dev/null 2>&1 &
+tail traffic-run/progress.log
+```
 ## 4. Read the cost
 
 No code here computes a cost. AgentCore enriches each span it vends with `aws.cost.total`,
 and those spans land in the log group named by `[observability].span_log_group` —
 `aws/spans` by default — once Transaction Search is on. That log group is what the cost
-console reads, and it is what `python3 -m efficiency` below reads too.
+console reads, and it is what `uv run python -m efficiency` below reads too.
 
 Three things make those spans separable per agent, and all three are provisioning
 decisions rather than reporting ones:
@@ -249,13 +257,13 @@ propagation held for that run.
 ### Was the money well spent?
 
 A dollar figure says what a session cost. It does not say whether the money bought anything.
-`python3 -m efficiency` scores each session's cost against that session's outcome, through a
+`uv run python -m efficiency` scores each session's cost against that session's outcome, through a
 **code-based AgentCore custom evaluator** at `SESSION` level — a Lambda the deployer creates
 and drives on demand with `Evaluate`:
 
 ```bash
-python3 -m efficiency --config config/mine.toml --dry-run          # the plan, no AWS client
-python3 -m efficiency --config config/mine.toml \
+uv run python -m efficiency --config config/mine.toml --dry-run          # the plan, no AWS client
+uv run python -m efficiency --config config/mine.toml \
     --start 2026-12-01T22:14:42Z --end 2026-12-01T23:00:56Z        # score a window
 ```
 
@@ -277,8 +285,8 @@ the service returned.
 ## 5. Teardown
 
 ```bash
-python3 -m deploy teardown --config config/mine.toml                    # prints the plan, deletes nothing
-python3 -m deploy teardown --config config/mine.toml --confirm-delete   # acts
+uv run python -m deploy teardown --config config/mine.toml                    # prints the plan, deletes nothing
+uv run python -m deploy teardown --config config/mine.toml --confirm-delete   # acts
 ```
 
 Teardown is **dry-run by default and takes no flag to be safe**: without `--confirm-delete`
@@ -321,11 +329,11 @@ Every entry point takes `--dry-run`, and it means one thing: print what would ha
 requested while the flag is set, so the promise is enforced rather than conventional.
 
 ```bash
-python3 -m compileall -q agents tools deploy e2e efficiency
-python3 -m deploy preflight --config config/mine.toml --dry-run   # all 28 probes, calls nothing
-python3 -m deploy plan      --config config/mine.toml --dry-run   # every stack, every API call
-python3 -m e2e.drive.activity --sessions 2 --dry-run              # every header and body, sends nothing
-python3 -m efficiency --config config/mine.toml --dry-run         # the scoring plan
+uv run python -m compileall -q agents tools deploy e2e efficiency
+uv run python -m deploy preflight --config config/mine.toml --dry-run   # all 28 probes, calls nothing
+uv run python -m deploy plan      --config config/mine.toml --dry-run   # every stack, every API call
+uv run python -m e2e.drive.activity --sessions 2 --dry-run              # every header and body, sends nothing
+uv run python -m efficiency --config config/mine.toml --dry-run         # the scoring plan
 ```
 
 What this cannot tell you, stated plainly: whether the AgentCore APIs accept the bodies the
