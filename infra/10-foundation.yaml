@@ -1,0 +1,234 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Foundation for the AgentCore cost-governance reference implementation: the artifact
+  bucket the Lambda zips are uploaded to, and the ECR repository the one agent image is
+  pushed to. Both must exist before anything is built, which is why this stack takes no
+  input beyond the name prefix.
+
+  The four agent log groups are deliberately NOT here. AgentCore Runtime creates
+  /aws/bedrock-agentcore/runtimes/<name>-<id>-DEFAULT itself, and the id is generated at
+  create time, so the group's name is unknowable when this stack is written. Retention is
+  applied by the deployer after each runtime is created and recorded in the manifest.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Description: >-
+      Every name in this deployment derives from this prefix. Two deployments in one
+      account stay apart by using different prefixes.
+    AllowedPattern: '[a-z][a-z0-9]{2,11}'
+
+Resources:
+  # Server access logs for the artifact bucket. Logs land in a second bucket, which logs to
+  # itself under its own prefix, so no bucket here is unlogged.
+  # Retained on stack delete, and named with a per-stack suffix: S3 delivers logs minutes late,
+  # including the logs of teardown's own emptying of the artifact bucket, so the bucket can
+  # never be reliably empty when the stack is deleted. A generated name keeps a redeploy
+  # from colliding with the retained bucket; the 90-day expiry empties it on its own. The
+  # name is built from pseudo-parameters because the bucket cannot !Ref itself.
+  AccessLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub
+        - '${NamePrefix}-logs-${AWS::AccountId}-${AWS::Region}-${Suffix}'
+        - Suffix: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      LoggingConfiguration:
+        DestinationBucketName: !Sub
+          - '${NamePrefix}-logs-${AWS::AccountId}-${AWS::Region}-${Suffix}'
+          - Suffix: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+        LogFilePrefix: self/
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-access-logs
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpirationInDays: 30
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+  AccessLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyPlaintextTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${AccessLogBucket.Arn}'
+              - !Sub '${AccessLogBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          - Sid: AllowS3ServerAccessLogs
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: 's3:PutObject'
+            Resource:
+              - !Sub '${AccessLogBucket.Arn}/artifacts/*'
+              - !Sub '${AccessLogBucket.Arn}/self/*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+              ArnLike:
+                'aws:SourceArn':
+                  - !GetAtt ArtifactBucket.Arn
+                  - !GetAtt AccessLogBucket.Arn
+  # S3 is globally namespaced, so the bucket name carries the account and region. Both
+  # come from pseudo-parameters: no account id is written down anywhere.
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${NamePrefix}-artifacts-${AWS::AccountId}-${AWS::Region}'
+      # Three protections, and all three matter.
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogBucket
+        LogFilePrefix: artifacts/
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-artifact-versions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 30
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+  # TLS-only. Without this a correctly configured bucket still accepts plaintext requests,
+  # and a reference implementation that ships without it is teaching the omission.
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyPlaintextTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${ArtifactBucket.Arn}'
+              - !Sub '${ArtifactBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  # Customer-managed key for the agent image repository. The default key policy delegates
+  # access to IAM in this account, so the runtime roles' ECR pull permission is enough.
+  AgentImageKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub 'Encrypts the ${NamePrefix} agent image repository.'
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableIamPolicies
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+  AgentImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${NamePrefix}-agent'
+      EncryptionConfiguration:
+        EncryptionType: KMS
+        KmsKey: !GetAtt AgentImageKey.Arn
+      # IMMUTABLE is what makes a digest-pinned runtime honest: a mutable tag can be
+      # moved under a running fleet, and then the fleet's image is no longer the image
+      # the manifest records.
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      # Teardown deletes this stack while images still exist. Without EmptyOnDelete the
+      # delete fails on a non-empty repository and leaves the rest of the sweep stranded.
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep the ten most recent agent images.",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {"type": "expire"}
+              }
+            ]
+          }
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+Outputs:
+  ArtifactBucketName:
+    Description: The bucket the Lambda zips are uploaded to, by key.
+    Value: !Ref ArtifactBucket
+    Export:
+      Name: !Sub '${NamePrefix}-artifact-bucket'
+  ArtifactBucketArn:
+    Description: ARN of the artifact bucket, for a policy that needs to name it.
+    Value: !GetAtt ArtifactBucket.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-artifact-bucket-arn'
+  AgentImageRepositoryName:
+    Description: The ECR repository the single agent image is pushed to.
+    Value: !Ref AgentImageRepository
+    Export:
+      Name: !Sub '${NamePrefix}-ecr-repository'
+  AgentImageRepositoryArn:
+    Description: ARN of the agent image repository, for the runtime roles' pull permission.
+    Value: !GetAtt AgentImageRepository.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-ecr-repository-arn'
+  AgentImageRepositoryUri:
+    Description: >-
+      The repository URI the deployer pushes to and pins a digest from. Each runtime is
+      created from <uri>@sha256:<digest>, never from a tag.
+    Value: !GetAtt AgentImageRepository.RepositoryUri
+    Export:
+      Name: !Sub '${NamePrefix}-ecr-repository-uri'

@@ -1,0 +1,21 @@
+{
+  "name": "peers",
+  "description": "A peer set for a ticker, derived from the SIC industry code SEC EDGAR publishes for the filer, reported together with its provenance. An empty peer list is a valid answer, not an error.",
+  "inputSchema": {
+    "type": "object",
+    "description": "One ticker, and how many peers to return.",
+    "properties": {
+      "ticker": {
+        "type": "string",
+        "description": "Exchange ticker symbol, upper or lower case. 1..6 characters."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "How many peers to return. 1..20. Each peer costs one more EDGAR round trip."
+      }
+    },
+    "required": [
+      "ticker"
+    ]
+  }
+}

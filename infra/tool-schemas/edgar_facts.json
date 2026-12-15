@@ -1,0 +1,21 @@
+{
+  "name": "edgar_facts",
+  "description": "Structured XBRL financials for a US-listed company from SEC EDGAR. With no concept it returns the entity name and the concepts available; with a concept it returns that concept's reported series.",
+  "inputSchema": {
+    "type": "object",
+    "description": "One ticker, and optionally one XBRL concept to narrow the answer to.",
+    "properties": {
+      "ticker": {
+        "type": "string",
+        "description": "Exchange ticker symbol, upper or lower case. 1..6 characters."
+      },
+      "concept": {
+        "type": "string",
+        "description": "A us-gaap XBRL concept such as Revenues or NetIncomeLoss. 1..64 characters. Omit it to list the concepts this filer reports."
+      }
+    },
+    "required": [
+      "ticker"
+    ]
+  }
+}

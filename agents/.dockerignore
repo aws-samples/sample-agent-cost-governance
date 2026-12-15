@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+# The image builds its own environment from uv.lock; a local one must never be copied in.
+.venv/
+Dockerfile
+.dockerignore

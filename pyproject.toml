@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "agentcore-cost-governance"
+version = "0.1.0"
+description = "Per-agent cost attribution for Amazon Bedrock AgentCore: four agents on four runtimes, three Lambda tools behind a gateway, and a code-based custom evaluator that scores session cost against outcome."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT-0" }
+dependencies = ["boto3>=1.40"]
+[project.optional-dependencies]
+# What importing the agent package outside the container needs, which is more than nothing:
+# `agents/common/telemetry.py` imports the OpenTelemetry API and SDK at module scope — it
+# has to, because the baggage span processor is registered before any server starts — and
+# `agents/common/steps.py` imports telemetry, so anything that reaches into an agent module
+# needs both packages installed. They are declared here rather than in `dependencies`
+# because the deployer's own path needs only boto3; the one deployer command that reaches
+# into the agent package is `apply`'s reachability probe. The container image installs
+# agents/pyproject.toml instead, so nothing here reaches the image.
+agents = [
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
+]
+[tool.setuptools]
+# Declared explicitly rather than discovered, so that a directory added beside these is a
+# deliberate addition to the distribution rather than an accidental one. `tools.shared` is
+# listed because the three EDGAR handlers import it; the per-Lambda handler directories are
+# packaged by `deploy apply` into their own zips, not by setuptools.
+packages = [
+    "agents",
+    "agents.common",
+    "agents.market_data",
+    "agents.memo_writer",
+    "agents.orchestrator",
+    "agents.quant",
+    "deploy",
+    "e2e",
+    "e2e.common",
+    "e2e.drive",
+    "efficiency",
+    "tools",
+    "tools.shared",
+]

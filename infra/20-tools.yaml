@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The three Lambda tools the tool Gateway fronts as aggregated MCP tools, and one execution
+  role each. arm64 and Python 3.13, matching the agent image, so a reader comparing the two
+  does not have to wonder whether the architectures differ for a reason.
+
+  Each function's code comes from the artifact bucket by key. The deployer uploads the zips
+  before this stack is deployed and passes each key as a parameter, which is what keeps the
+  template free of a packaging step.
+
+  No function is in a VPC: all three call one public data source (SEC EDGAR) and nothing
+  else, so a VPC would add NAT cost and an egress failure mode for no benefit.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9]{2,11}'
+    Description: Prefix every name derives from; must match the foundation stack's.
+  EdgarUserAgent:
+    Type: String
+    MinLength: 1
+    Description: >-
+      SEC requires a descriptive User-Agent naming you and a contact email. The handlers
+      refuse to call SEC when this is unset or looks like a placeholder; a placeholder gets
+      the whole account rate limited.
+  EdgarFactsKey:
+    Type: String
+    MinLength: 1
+    Description: Artifact bucket key of the edgar_facts deployment zip.
+  EdgarFilingsKey:
+    Type: String
+    MinLength: 1
+    Description: Artifact bucket key of the edgar_filings deployment zip.
+  PeersKey:
+    Type: String
+    MinLength: 1
+    Description: Artifact bucket key of the peers deployment zip.
+  TimeoutSeconds:
+    Type: Number
+    Default: 30
+    MinValue: 3
+    MaxValue: 300
+    Description: >-
+      Per-invocation timeout. SEC round trips dominate; 30 seconds covers a cold CIK map
+      fetch plus one concept call.
+  MemorySize:
+    Type: Number
+    Default: 512
+    MinValue: 128
+    MaxValue: 3008
+    Description: >-
+      Memory, which on Lambda also buys CPU. These handlers parse JSON and CSV, so the
+      default is chosen for parse throughput rather than working set.
+
+Resources:
+  # One role per tool rather than one shared role: a tool that is later given a data store
+  # should not inherit three other tools' permissions, and per-function roles make the
+  # CloudTrail record say which tool acted.
+  #
+  # Every RoleName carries ${AWS::Region} as well as the prefix, and it has to. IAM is a
+  # GLOBAL namespace: a role name is unique across the whole account, not per region. A name
+  # built from the prefix alone therefore makes this sample deployable exactly once per
+  # account -- deploy it in a second region and every named role in this stack fails to
+  # create, as a change set that reports only
+  #   "Validation failed with 4 error(s) ... [AWS::EarlyValidation::ResourceExistenceCheck]"
+  # and names no resource. That is not an exotic case; it is what happens when anyone tries
+  # a second region. The S3 bucket already carries the region for the same class of reason
+  # (it is globally namespaced), and the ECR repository does not need it because ECR is
+  # regional.
+  #
+  # Only the NAME is region-qualified. The export names below are unqualified because
+  # CloudFormation exports are per-region and cannot collide across regions, and the
+  # per-tool role separation is unchanged.
+  EdgarFactsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${NamePrefix}-${AWS::Region}-tool-edgar-facts'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: own-logs-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteOwnLogGroupOnly
+                Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-edgar-facts'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-edgar-facts:*'
+
+  EdgarFilingsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${NamePrefix}-${AWS::Region}-tool-edgar-filings'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: own-logs-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteOwnLogGroupOnly
+                Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-edgar-filings'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-edgar-filings:*'
+
+  PeersRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${NamePrefix}-${AWS::Region}-tool-peers'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: own-logs-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteOwnLogGroupOnly
+                Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-peers'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-peers:*'
+
+  EdgarFactsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${NamePrefix}-edgar-facts'
+      Description: XBRL company facts and one concept series for a ticker, from SEC EDGAR.
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      Handler: handler.handler
+      Role: !GetAtt EdgarFactsRole.Arn
+      Timeout: !Ref TimeoutSeconds
+      MemorySize: !Ref MemorySize
+      Code:
+        S3Bucket:
+          Fn::ImportValue:
+            Fn::Sub: '${NamePrefix}-artifact-bucket'
+        S3Key: !Ref EdgarFactsKey
+      Environment:
+        Variables:
+          EDGAR_USER_AGENT: !Ref EdgarUserAgent
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+  EdgarFilingsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${NamePrefix}-edgar-filings'
+      Description: Recent filings index for a ticker, with the primary document URL.
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      Handler: handler.handler
+      Role: !GetAtt EdgarFilingsRole.Arn
+      Timeout: !Ref TimeoutSeconds
+      MemorySize: !Ref MemorySize
+      Code:
+        S3Bucket:
+          Fn::ImportValue:
+            Fn::Sub: '${NamePrefix}-artifact-bucket'
+        S3Key: !Ref EdgarFilingsKey
+      Environment:
+        Variables:
+          EDGAR_USER_AGENT: !Ref EdgarUserAgent
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+  PeersFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${NamePrefix}-peers'
+      Description: Peer set for a ticker, derived from EDGAR SIC data, with its provenance.
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      Handler: handler.handler
+      Role: !GetAtt PeersRole.Arn
+      Timeout: !Ref TimeoutSeconds
+      MemorySize: !Ref MemorySize
+      Code:
+        S3Bucket:
+          Fn::ImportValue:
+            Fn::Sub: '${NamePrefix}-artifact-bucket'
+        S3Key: !Ref PeersKey
+      Environment:
+        Variables:
+          EDGAR_USER_AGENT: !Ref EdgarUserAgent
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+Outputs:
+  EdgarFactsFunctionArn:
+    Description: ARN the tool Gateway's edgar-facts target points at.
+    Value: !GetAtt EdgarFactsFunction.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-tool-edgar-facts-arn'
+  EdgarFilingsFunctionArn:
+    Description: ARN the tool Gateway's edgar-filings target points at.
+    Value: !GetAtt EdgarFilingsFunction.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-tool-edgar-filings-arn'
+  PeersFunctionArn:
+    Description: ARN the tool Gateway's peers target points at.
+    Value: !GetAtt PeersFunction.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-tool-peers-arn'

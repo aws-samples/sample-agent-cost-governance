@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: '2010-09-09'
+# The rationale for this stack lives in these comments rather than in Description, because
+# CloudFormation rejects a template whose Description exceeds 1024 characters. A comment
+# carries the same words to a reader of this file and none of them to the API.
+#
+# The runtimes' gate is the platform's own JWT verifier. AgentCore Runtime fetches the OIDC
+# discovery document emitted as DiscoveryUrl, validates the bearer token's signature, issuer
+# and expiry, and checks the token's client id against the configured allowlist. No token
+# verification is hand-written anywhere in this repository. OAuth inbound auth is documented
+# AgentCore functionality:
+# https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html
+#
+# TWO app clients, and the reason is access control rather than tidiness:
+#
+#   * AppClient, scope <identifier>/invoke — the external DRIVER's. The orchestrator
+#     runtime's allowedClients holds only this client id.
+#   * SpecialistAppClient, scope <identifier>/invoke-specialist — the ORCHESTRATOR's. Each
+#     specialist runtime's allowedClients holds only this client id, when
+#     [runtime].specialist_inbound_auth is "oauth" (it is "sigv4" by default).
+#
+# That reproduces at the JWT layer the two properties the SigV4 layer gets from IAM in
+# 40-agent-roles.yaml, and that one shared client would silently delete: the orchestrator
+# cannot invoke ITSELF, because a token it can mint is not in its own allowlist; and only the
+# orchestrator can invoke a SPECIALIST, because a driver token is in no specialist's
+# allowlist. The scope strings make the two tokens distinguishable in an access log; they are
+# not the gate — allowedClients is.
+#
+# Under the default [runtime].specialist_inbound_auth = "sigv4" the specialists carry no
+# authorizer and caller IAM is their gate instead, and under the default
+# [runtime].orchestrator_inbound_auth = "sigv4" neither does the orchestrator. THIS WHOLE
+# STACK IS THEN NOT DEPLOYED: deploy/stacks.py omits it unless one of those two keys selects
+# "oauth", so a default `apply` creates no user pool, no resource server, no hosted domain
+# and no app client. Both postures are supported, and the IAM statements that implement the
+# SigV4 one stay in 40-agent-roles.yaml as defence in depth either way.
+#
+# Neither client secret is an output. Both are read at run time with
+# cognito-idp:DescribeUserPoolClient — the driver's by the deployer, the orchestrator's by
+# the orchestrator's own execution role inside its microVM — so neither ever lands in a file,
+# a stack output, an environment variable or the resource manifest.
+Description: >-
+  The identity provider behind every JWT edge in this system: the Cognito user pool,
+  resource server, hosted domain and TWO machine-to-machine app clients that back the
+  runtimes' customJWTAuthorizer. AppClient is the external driver's and is allowlisted on
+  the orchestrator runtime; SpecialistAppClient is the orchestrator's and is allowlisted on
+  each specialist. Two clients rather than one is what keeps "the orchestrator cannot invoke
+  itself" and "only the orchestrator invokes a specialist" true at the JWT layer, as IAM
+  keeps them true at the SigV4 layer. Neither client secret is a stack output; both are read
+  at call time with cognito-idp:DescribeUserPoolClient. See the comments above this line for
+  the full argument.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Description: Prefix for the pool, resource server and app client names.
+    AllowedPattern: '[a-z][a-z0-9]{2,11}'
+  ResourceServerIdentifier:
+    Type: String
+    Default: agents
+    Description: Resource server identifier; the scope string becomes <identifier>/<scope>.
+    AllowedPattern: '[a-z0-9-]{1,32}'
+  ScopeName:
+    Type: String
+    Default: invoke
+    Description: Custom scope name granted to the driver's machine-to-machine client.
+    AllowedPattern: '[a-z0-9-]{1,32}'
+  SpecialistScopeName:
+    Type: String
+    Default: invoke-specialist
+    Description: >-
+      Custom scope name granted to the orchestrator's machine-to-machine client. A second
+      scope rather than a shared one, so the two tokens are distinguishable in an access log.
+    AllowedPattern: '[a-z0-9-]{1,32}'
+  AccessTokenValidityMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 5
+    MaxValue: 1440
+    Description: >-
+      Access token lifetime, applied to both clients. The driver mints one token per run and
+      the orchestrator one per microVM, so a short lifetime costs nothing and bounds the
+      damage if a token is captured from a terminal scrollback.
+
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${NamePrefix}-pool'
+      # Machine-to-machine only. There are no human users in this pool, so public
+      # self-signup is switched off rather than left at its permissive default.
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      MfaConfiguration: 'OFF'
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 32
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+      UserPoolTags:
+        'finres:fleet': !Ref NamePrefix
+
+  # The two custom scopes. A client_credentials token is only issuable against a resource
+  # server scope, so this must exist before either app client references it.
+  ResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      Identifier: !Ref ResourceServerIdentifier
+      Name: !Sub '${NamePrefix}-resource-server'
+      Scopes:
+        - ScopeName: !Ref ScopeName
+          ScopeDescription: Invoke the orchestrator agent runtime.
+        - ScopeName: !Ref SpecialistScopeName
+          ScopeDescription: Invoke a specialist agent runtime, as the orchestrator.
+
+  # The hosted domain, required for the /oauth2/token endpoint to exist at all.
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      # Cognito domain prefixes are globally unique; the account id keeps it collision-free.
+      Domain: !Sub '${NamePrefix}-${AWS::AccountId}'
+
+  AppClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ResourceServer
+    Properties:
+      ClientName: !Sub '${NamePrefix}-m2m'
+      UserPoolId: !Ref UserPool
+      # A confidential client: the secret is required to mint a token.
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      # client_credentials ONLY. No authorization-code or implicit flow, so there is no
+      # browser-redirect surface and no callback URL to get wrong.
+      AllowedOAuthFlows:
+        - client_credentials
+      AllowedOAuthScopes:
+        - !Sub '${ResourceServerIdentifier}/${ScopeName}'
+      SupportedIdentityProviders:
+        - COGNITO
+      # No user-authentication flows: this client cannot sign a human in at all.
+      ExplicitAuthFlows:
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AccessTokenValidity: !Ref AccessTokenValidityMinutes
+      TokenValidityUnits:
+        AccessToken: minutes
+      PreventUserExistenceErrors: ENABLED
+
+  # The orchestrator's client. Identical in kind to AppClient above and different in exactly
+  # one respect that matters: it holds the OTHER scope, and its id goes on the specialists'
+  # allowedClients rather than the orchestrator's. That asymmetry is the recursion control
+  # and the specialist-isolation control, both at the platform's verifier.
+  SpecialistAppClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ResourceServer
+    Properties:
+      ClientName: !Sub '${NamePrefix}-m2m-specialist'
+      UserPoolId: !Ref UserPool
+      # A confidential client. The orchestrator reads this secret at call time with
+      # cognito-idp:DescribeUserPoolClient under its own execution role, so it never travels
+      # as an environment variable on the runtime.
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - client_credentials
+      AllowedOAuthScopes:
+        - !Sub '${ResourceServerIdentifier}/${SpecialistScopeName}'
+      SupportedIdentityProviders:
+        - COGNITO
+      ExplicitAuthFlows:
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AccessTokenValidity: !Ref AccessTokenValidityMinutes
+      TokenValidityUnits:
+        AccessToken: minutes
+      PreventUserExistenceErrors: ENABLED
+
+Outputs:
+  UserPoolId:
+    Description: Cognito user pool id; the deployer reads the client secret through it.
+    Value: !Ref UserPool
+    Export:
+      Name: !Sub '${NamePrefix}-user-pool-id'
+  UserPoolArn:
+    Description: Cognito user pool ARN.
+    Value: !GetAtt UserPool.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-user-pool-arn'
+  DiscoveryUrl:
+    Description: >-
+      OIDC discovery document. This is the orchestrator runtime's
+      authorizerConfiguration.customJWTAuthorizer.discoveryUrl.
+    Value: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration'
+    Export:
+      Name: !Sub '${NamePrefix}-discovery-url'
+  TokenUrl:
+    Description: OAuth2 token endpoint the driver mints its bearer token at.
+    Value: !Sub 'https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com/oauth2/token'
+    Export:
+      Name: !Sub '${NamePrefix}-token-url'
+  ClientId:
+    Description: >-
+      The DRIVER's app client id. It is the orchestrator runtime authorizer's single allowed
+      client and the client the external driver mints its token as.
+    Value: !Ref AppClient
+    Export:
+      Name: !Sub '${NamePrefix}-client-id'
+  AllowedScope:
+    Description: The scope the driver requests, as <identifier>/<scope>.
+    Value: !Sub '${ResourceServerIdentifier}/${ScopeName}'
+    Export:
+      Name: !Sub '${NamePrefix}-allowed-scope'
+  SpecialistClientId:
+    Description: >-
+      The ORCHESTRATOR's app client id. It is each specialist runtime authorizer's single
+      allowed client and the client the orchestrator mints its token as. Deliberately NOT in
+      the orchestrator's own allowedClients, so a self-invocation loop is refused by the
+      platform's JWT verifier.
+    Value: !Ref SpecialistAppClient
+    Export:
+      Name: !Sub '${NamePrefix}-specialist-client-id'
+  SpecialistAllowedScope:
+    Description: The scope the orchestrator requests, as <identifier>/<scope>.
+    Value: !Sub '${ResourceServerIdentifier}/${SpecialistScopeName}'
+    Export:
+      Name: !Sub '${NamePrefix}-specialist-allowed-scope'
+  Domain:
+    Description: Cognito hosted domain prefix.
+    Value: !Ref UserPoolDomain
+    Export:
+      Name: !Sub '${NamePrefix}-auth-domain'

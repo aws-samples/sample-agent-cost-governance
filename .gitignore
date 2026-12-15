@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# Build / deploy artifacts
+deployment_package/
+deployment_package.zip
+*.zip
+cdk.out/
+
+# Local telemetry captures (not shipped)
+**/real_telemetry_samples/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Session/tool metadata (never ship)
+.metadata/
+.versions/
+# Deployment and run OUTPUT. Both carry the operator's account id and the hosts their
+# profile resolved, so neither belongs in version control.
+.finres/
+run-manifest*.json
+# Run manifests under any name. `--manifest` takes any path, so documenting one name is not
+# enough: a reader who invents their own would otherwise commit their account id and runtime
+# ARNs. Every JSON file at the repository root is run output, never project content -- the
+# four JSON files this repository ships all live in subdirectories.
+/*.json
+
+# Scratch written by editors and agent tooling, not project content
+.agents/
+
+# Local deployment configs. config/example.toml is the published template; every copy a
+# reader or an operator fills in carries their own SEC contact address, so no filled-in
+# config is committed. (It cannot carry an account id either -- the loader rejects any
+# 12-digit value in a config file -- so this is about the contact address, not the account.)
+config/prod.toml
+config/mine.toml
+
+# Agent tooling artifact, not project content
+.irp-doc-manager-file-mappings
+.omni/
+.claude/
+.github/
+.cursor/
+.kiro/
+.env.omni
+
+agentcore_cost_governance.egg-info/
+.omni/collector.json

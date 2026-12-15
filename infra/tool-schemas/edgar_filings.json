@@ -1,0 +1,29 @@
+{
+  "name": "edgar_filings",
+  "description": "The most recent SEC EDGAR filings for a US-listed company, each with its form type, filing date and primary-document URL. The market_data agent opens those URLs with the Browser to read the filing itself.",
+  "inputSchema": {
+    "type": "object",
+    "description": "One ticker, optionally narrowed to certain form types and a count.",
+    "properties": {
+      "ticker": {
+        "type": "string",
+        "description": "Exchange ticker symbol, upper or lower case. 1..6 characters."
+      },
+      "forms": {
+        "type": "array",
+        "description": "Form types to keep, such as 10-K or 8-K. 1..10 entries. Omit it to accept 10-K, 10-Q and 8-K.",
+        "items": {
+          "type": "string",
+          "description": "One SEC form type."
+        }
+      },
+      "limit": {
+        "type": "integer",
+        "description": "How many filings to return, most recent first. 1..50."
+      }
+    },
+    "required": [
+      "ticker"
+    ]
+  }
+}

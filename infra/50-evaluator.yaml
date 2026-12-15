@@ -1,0 +1,136 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The Lambda behind the cost-efficiency custom evaluator, and one execution role for it.
+  arm64 and Python 3.13, matching the tool functions and the agent image.
+
+  The function sums aws.cost.total over one session's spans and scores the total against
+  that session's outcome. It is called by the AgentCore evaluation service, not by an
+  agent, which is why it is in its own stack with its own role rather than in 20-tools.yaml
+  alongside the three MCP tools.
+
+  Its role holds exactly one policy: write its own log group. The function reads the spans
+  it is handed in the invocation payload and calls nothing - no log group, no S3, no
+  Bedrock - so any further grant would be a permission nothing uses.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9]{2,11}'
+    Description: Prefix every name derives from; must match the foundation stack's.
+  CostEfficiencyKey:
+    Type: String
+    MinLength: 1
+    Description: Artifact bucket key of the cost_efficiency deployment zip.
+  BaselineCostUsd:
+    Type: String
+    MinLength: 1
+    Default: '0.10'
+    Description: >-
+      COST_EFFICIENCY_BASELINE_USD: the cost a session is expected to take when the work
+      goes right, as a decimal string. The fallback channel, used when no reference input
+      carries a baseline - which is every online evaluation, since those supply none. A
+      per-session reference input wins over it.
+  Tolerance:
+    Type: String
+    MinLength: 1
+    Default: '1.5'
+    Description: >-
+      COST_EFFICIENCY_TOLERANCE: how far above the baseline still counts as at baseline.
+      1.5 is "up to half again". It separates Efficient from Costly success, and Cheap
+      failure from Wasted spend.
+  TimeoutSeconds:
+    Type: Number
+    Default: 60
+    MinValue: 3
+    MaxValue: 300
+    Description: >-
+      Per-invocation timeout. The evaluator's own ceiling is 300 seconds, per the
+      code-based evaluator documentation; the work is a sum over at most 20000 spans, so
+      the default is well clear of it.
+  MemorySize:
+    Type: Number
+    Default: 512
+    MinValue: 128
+    MaxValue: 3008
+    Description: >-
+      Memory, which on Lambda also buys CPU. The payload is capped at 6 MB of span JSON by
+      the evaluator contract, and the work is parsing it and adding decimals, so the
+      default is chosen for parse throughput.
+
+Resources:
+  # Region-qualified RoleName, like every role in 20-tools.yaml and 40-agent-roles.yaml and
+  # for the same reason: IAM is a GLOBAL namespace, so a name built from the prefix alone
+  # can be created only once per ACCOUNT and would make this sample deployable in exactly
+  # one region. Deploying in a second region fails as a change set that reports only
+  # "Validation failed with 1 error(s) ... [AWS::EarlyValidation::ResourceExistenceCheck]"
+  # and names no resource.
+  CostEfficiencyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${NamePrefix}-${AWS::Region}-evaluator'
+      Description: >-
+        Execution role for the cost-efficiency evaluator Lambda. Its only policy is its own
+        log group: the function is a pure function of its invocation payload.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: own-logs-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteOwnLogGroupOnly
+                Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-cost-efficiency'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NamePrefix}-cost-efficiency:*'
+
+  CostEfficiencyFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${NamePrefix}-cost-efficiency'
+      Description: >-
+        Session cost from aws.cost.total, scored against the session's outcome. The Lambda
+        of a code-based AgentCore custom evaluator at SESSION level.
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      Handler: handler.handler
+      Role: !GetAtt CostEfficiencyRole.Arn
+      Timeout: !Ref TimeoutSeconds
+      MemorySize: !Ref MemorySize
+      Code:
+        S3Bucket:
+          Fn::ImportValue:
+            Fn::Sub: '${NamePrefix}-artifact-bucket'
+        S3Key: !Ref CostEfficiencyKey
+      Environment:
+        Variables:
+          # The fallback channel for the two figures one session's spans cannot carry. A
+          # per-session reference input on the Evaluate call wins over both, and with
+          # neither present the function returns the documented error response rather than
+          # a label measured against a baseline it invented.
+          COST_EFFICIENCY_BASELINE_USD: !Ref BaselineCostUsd
+          COST_EFFICIENCY_TOLERANCE: !Ref Tolerance
+      Tags:
+        - Key: finres:fleet
+          Value: !Ref NamePrefix
+
+Outputs:
+  CostEfficiencyFunctionArn:
+    Description: >-
+      lambdaArn for CreateEvaluator's codeBased.lambdaConfig. The evaluator is created on
+      the control plane by `python3 -m deploy apply`, not by this stack: CreateEvaluator
+      returns a service-generated id that cannot be derived from the name, so the id has to
+      be recorded in the manifest after the call.
+    Value: !GetAtt CostEfficiencyFunction.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-cost-efficiency-arn'

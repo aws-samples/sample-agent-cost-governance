@@ -1,0 +1,62 @@
+[
+  {
+    "label": "low: one turn, memo only - Memory + 2 model calls",
+    "turns": 1,
+    "require_specialists": ["memo_writer"],
+    "prompt": "Draft one short house-style note on AAPL from what we already hold. Do not fetch new data."
+  },
+  {
+    "label": "low: one turn, market data only - Gateway + Browser",
+    "turns": 1,
+    "require_specialists": ["market_data"],
+    "prompt": "What is AAPL's most recent filing, and what did the filing document itself say about the period?"
+  },
+  {
+    "label": "low: one turn, quant only - Code Interpreter",
+    "turns": 1,
+    "require_specialists": ["quant"],
+    "prompt": "Compute the compound growth rate implied by AAPL revenues of 383.3, 394.3 and 365.8 (USD bn, oldest last)."
+  },
+  {
+    "label": "medium: two turns, data then numbers",
+    "turns": 2,
+    "require_specialists": ["market_data", "quant"],
+    "prompt": "Pull AAPL's latest filing and its XBRL revenue facts, then compute the revenue growth rate and the gross margin trend."
+  },
+  {
+    "label": "medium: two turns, numbers then memo",
+    "turns": 2,
+    "require_specialists": ["quant", "memo_writer"],
+    "prompt": "Work the ratios behind AAPL's last reported quarter and write the house-style summary of what they imply."
+  },
+  {
+    "label": "medium: two turns, data then memo",
+    "turns": 2,
+    "require_specialists": ["market_data", "memo_writer"],
+    "prompt": "Read AAPL's most recent filing and draft the investment memo it supports, naming anything the filing leaves open."
+  },
+  {
+    "label": "high: three turns, whole fleet",
+    "turns": 3,
+    "require_specialists": ["market_data", "quant", "memo_writer"],
+    "prompt": "Produce a full workup on AAPL: latest filing and XBRL facts, the ratios and growth rates, and the memo."
+  },
+  {
+    "label": "high: three turns, whole fleet, peers included",
+    "turns": 3,
+    "require_specialists": ["market_data", "quant", "memo_writer"],
+    "prompt": "Produce a full workup on AAPL including same-SIC peers, the XBRL revenue and margin facts, the peer comparison and the memo."
+  },
+  {
+    "label": "high: three turns, whole fleet, multi-period",
+    "turns": 3,
+    "require_specialists": ["market_data", "quant", "memo_writer"],
+    "prompt": "Work AAPL across the last three reported periods: filings, revenue and margin facts, growth rates, peer context and the memo."
+  },
+  {
+    "label": "highest: four turns, whole fleet, peers and multi-period",
+    "turns": 4,
+    "require_specialists": ["market_data", "quant", "memo_writer"],
+    "prompt": "Build the full AAPL file: every recent filing, same-SIC peers, the XBRL revenue, margin and ratio work across periods, and the final house-style memo."
+  }
+]

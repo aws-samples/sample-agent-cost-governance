@@ -1,0 +1,188 @@
+# Copy this file, edit it, and pass it with --config.
+#
+# Two things are deliberately absent and the loader rejects both:
+#   * an account id. Pass --account <12 digits> or set FINRES_ACCOUNT_ID; a config file is
+#     the file readers copy and commit, and an account id must not travel that way.
+#   * an endpoint URL. `stage` selects an endpoint profile instead (see [endpoints]).
+
+region      = "us-east-1"
+stage       = "prod"
+name_prefix = "finres"          # [a-z][a-z0-9]{2,11}
+
+[endpoints]
+# Endpoint profiles by stage. A profile is either "" -- use the SDK's standard regional
+# resolution -- or a path to a file of AWS_ENDPOINT_URL_<SERVICE>=<url> assignments, which
+# is how you point this code at VPC endpoints, FIPS endpoints or a private endpoint set.
+prod = ""
+
+[model]
+# Cross-region inference profile ids. Both keys are optional: omitted, they default to
+# DEFAULT_MODEL_PRIMARY / DEFAULT_MODEL_SECONDARY in agents/common/contract.py. When a model
+# is retired (Bedrock marks it LEGACY and refuses it to accounts that have not used it in
+# 30 days), change the id here and re-run `deploy apply`: the runtime roles' IAM grant and
+# the runtimes' environment are both derived from these values. Preflight probe 14 warns
+# about a LEGACY model before any traffic is spent on it.
+primary   = "us.anthropic.claude-sonnet-5-5"
+secondary = "us.anthropic.claude-haiku-5-5"   # the cheaper of the two
+
+[data]
+# REQUIRED. SEC requires a descriptive User-Agent: "<project or company> <contact email>".
+# A placeholder gets the whole account rate limited.
+edgar_user_agent = ""
+peer_limit       = 4
+# non_bedrock_model = "https://your-model-host.test/v1/chat/completions"
+#   The one key allowed to carry a URL, because it names a model endpoint rather than an
+#   AWS endpoint. Set it only to point an agent at a model outside Bedrock.
+
+[primitives]                    # booleans only, honoured end to end
+model            = true
+gateway          = true
+memory           = true
+code_interpreter = true
+browser          = true
+evaluation       = true         # provisioning-level: the online evaluation configs
+
+[tools]
+# FALLBACK identifiers: the AWS-managed built-ins. `deploy apply` creates a customer-owned
+# Code Interpreter and Browser and puts THEIR ids on the two runtimes that use them, because
+# a TRACES delivery source names a resource by ARN and a built-in's ARN carries the literal
+# string `aws` in the account field -- so no delivery, and therefore no vended span, can be
+# attached to one. These two values are what a runtime gets when the manifest records no
+# owned resource. The runtime roles already authorize both forms.
+browser_id          = "aws.browser.v1"
+code_interpreter_id = "aws.codeinterpreter.v1"
+
+[memory]
+namespace              = "/finres/research"
+short_term_expiry_days = 7      # eventExpiryDuration, in DAYS: 3..365
+# Whether CreateMemory is given a memoryExecutionRoleArn. true, the default, is the
+# documented shape: the two extraction strategies run service-side under the role
+# 40-agent-roles.yaml creates, which holds the extraction model action and nothing else.
+# Set it false only where Memory supplies its own role and refuses a caller-provided one —
+# the member is then omitted rather than emptied, because CreateMemory rejects an empty
+# string. The role is still created; it is simply not passed.
+execution_role         = true
+
+[evaluation]
+sampling_percentage     = 100    # 0.01..100; what fraction of traces the service evaluates
+session_timeout_minutes = 5      # 1..1440; inactivity after which a session is evaluated
+evaluator_ids           = []     # empty = resolve built-in SESSION evaluators at deploy time
+max_evaluators          = 2      # 1..25
+
+[efficiency]
+# The cost-efficiency CUSTOM evaluator: a code-based (Lambda) evaluator at SESSION level
+# that sums aws.cost.total over a session's spans and scores the total against that
+# session's outcome. `deploy apply` creates the Lambda (infra/50-evaluator.yaml) and the
+# evaluator; `python3 -m efficiency` drives it on demand.
+#
+# Separate from [evaluation] because the two provision different things and either can be
+# off while the other is on: [evaluation] creates the online configs that produce the
+# per-session outcome score, and this block creates the evaluator that reads cost next to it.
+enabled           = true
+
+# The cost a session is expected to take when the work goes right: the MEDIAN cost of
+# comparable sessions that SUCCEEDED. Median rather than mean because a long tail drags the
+# mean; successful-only because the ruler should describe what the work costs when it works.
+#
+# A STRING, not a float. It is money, every figure derived from it is summed as Decimal over
+# str(value), and a TOML float would put a binary rounding into the ruler the labels are
+# measured with. There is deliberately no good default: ten measured sessions in one window
+# spanned 0.057294 to 1.204316 USD, a 21.0x range driven by turn count, output tokens and
+# machine lifetime, so an absolute threshold fires on normal variance. Run
+# `python3 -m efficiency` once and put the cohort median it prints here.
+baseline_cost_usd = "0.10"
+
+# How far above the baseline still counts as at baseline. 1.5 is "up to half again", and it
+# is what separates Efficient from Costly success and Cheap failure from Wasted spend.
+tolerance         = 1.5
+
+# How long after a session's newest span the runner waits before scoring it. Runtime compute
+# is written after the agent's machine stops and arrives about 15 to 35 minutes after the
+# session ends -- it was 10.7% to 33.4% of the multi-turn sessions measured -- so a session
+# scored earlier reports a cost that is WRONG rather than merely incomplete. 2100 is 35
+# minutes. The runner refuses to score a session younger than this rather than returning a
+# confident inference-only number.
+settle_seconds    = 2100
+
+[runtime]
+session_timeout_seconds = 900    # lifecycleConfiguration.idleRuntimeSessionTimeout, 60..28800
+max_lifetime_seconds    = 28800  # lifecycleConfiguration.maxLifetime, 60..28800
+log_retention_days      = 30     # a CloudWatch retention value, applied per agent log group
+network_mode            = "PUBLIC"   # PUBLIC | VPC
+# subnet_ids            = []     # required when network_mode = "VPC", 1..16
+# security_group_ids    = []     # required when network_mode = "VPC", 1..16
+agent_gateway            = true  # front each specialist with a Gateway target, so one agent
+                                 # can call another through Gateway. Off removes the agent
+                                 # gateway, its role and its three targets, so
+                                 # `--transport gateway` then has nothing to reach.
+gateway_only_specialists = false # AWS recommends restricting a fronted runtime to its
+                                 # gateway. Off by default because the default transport is
+                                 # the direct Runtime data plane, and enforcing it would
+                                 # make every default-path dispatch fail.
+
+# Which credential the orchestrator's hop to a specialist carries, and therefore whether the
+# three specialist runtimes are created with a JWT authorizer.
+#
+#   "sigv4"  (default) no authorizer on the specialists, so caller IAM is the gate and the
+#            orchestrator invokes them through the SDK on its execution-role credentials.
+#            The IAM statements that implement it are in 40-agent-roles.yaml either way.
+#   "oauth"  each specialist gets authorizerConfiguration.customJWTAuthorizer, and the
+#            orchestrator mints a client_credentials token from the pool 30-auth.yaml
+#            creates and invokes over plain HTTPS. The AWS SDK cannot sign an OAuth invoke:
+#            https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html
+#            Two app clients, not one, so a token the orchestrator can mint is NOT in the
+#            orchestrator's own allowedClients — the self-invocation guard then holds at the
+#            platform's verifier as well as in IAM.
+#
+# One key, read by the create call AND by the runtime's environment, because the two have to
+# agree: a SigV4 orchestrator against JWT specialists is a 403 from the platform's verifier
+# before any agent code runs. Changing this value needs a re-apply, not just a restart.
+specialist_inbound_auth  = "sigv4"
+
+# The orchestrator's OWN inbound edge: which credential the external driver
+# (python3 -m e2e.drive.activity) must carry to start a session.
+#
+#   "sigv4"  (default) no authorizer on the orchestrator either, so the driver signs
+#            InvokeAgentRuntime with whatever credentials its chain resolves and the
+#            account's IAM is the gate. Nothing on the default path needs Cognito: with
+#            BOTH edges on "sigv4", `apply` skips 30-auth.yaml and never creates a pool.
+#   "oauth"  the orchestrator gets authorizerConfiguration.customJWTAuthorizer allowlisting
+#            the driver's app client, and the driver is run with --auth oauth and the four
+#            FINRES_OAUTH_* variables `deploy seed` prints.
+#
+# 30-auth.yaml is deployed when EITHER edge selects "oauth", and skipped when neither does.
+orchestrator_inbound_auth = "sigv4"
+
+# Pins the MCP revision every outbound MCP call sends, and disables negotiation.
+#
+# Leave it out — the default — and the agents negotiate: they send the revision they prefer
+# and, if the server answers `-32600 Unsupported protocol version` with the revisions it
+# does accept, they take the highest one both sides speak, retry once and reuse it for the
+# rest of the process. A server that accepts nothing the client speaks is a loud failure
+# naming both lists, never a silent downgrade.
+#
+# Set it when you need one determined revision on the wire and would rather see a refusal
+# than a downgrade: a pinned revision the server refuses is an error naming this key. It is
+# NOT the way to work around a gateway on an older revision — negotiation already does that,
+# and without anyone having to discover the value from a 400 first.
+# mcp_protocol_version   = "2025-03-26"
+
+[observability]
+span_log_group                         = "aws/spans"
+ancestry_warn_fraction                 = 0.25
+transaction_search_indexing_percentage = 100
+
+[driver]
+session_prefix  = "finres"
+timeout_seconds = 300
+
+[iam]
+# One extra service principal allowed to assume all eight agent roles, beyond
+# bedrock-agentcore.amazonaws.com. Empty is correct wherever the AgentCore control plane
+# presents the standard principal, which is every GA region — leave it alone unless
+# AssumeRole is refused SERVICE-SIDE against a trust policy that already matches the
+# documented pattern. That failure names the role rather than the principal, e.g.
+# `Gateway service is not authorized to perform AssumeRole on Gateway role. Update trust
+# policy and retry`, so it is easy to misread as a policy mistake in this template.
+# The aws:SourceAccount and aws:SourceArn conditions apply to the extra principal too.
+extra_service_principal = ""

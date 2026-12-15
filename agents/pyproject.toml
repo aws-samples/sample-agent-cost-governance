@@ -1,0 +1,30 @@
+[project]
+name = "finres-agents"
+version = "0.1.0"
+description = "The four cost-governance agents: one image, one role switch, four runtimes"
+# AgentCore Runtime's Python runtime for this image line.
+requires-python = ">=3.13"
+dependencies = [
+    "bedrock-agentcore",
+    "strands-agents",
+    "strands-agents-tools",
+    # The MCP server the three specialists publish their one tool on. The orchestrator
+    # serves HTTP instead, from bedrock-agentcore above.
+    #
+    # PINNED below 2. `agents/main.py` builds the server with
+    # `mcp.server.fastmcp.FastMCP`, which is the v1 API; mcp 2.x renamed it to
+    # `mcp.server.mcpserver.MCPServer` and changed other APIs with it. Unpinned, the lock
+    # resolved 2.3.0 and the three specialist microVMs died at import with
+    # `ModuleNotFoundError: No module named 'mcp.server.fastmcp'`, which AgentCore Runtime
+    # reports only as `The runtime process exited unexpectedly` on the DEFAULT endpoint —
+    # and no log group exists yet at that point, so the cause is invisible from the
+    # service. Raise this bound together with the migration, not before it.
+    "mcp<2",
+    # ADOT distro: the entrypoint is `opentelemetry-instrument python main.py`, so this is
+    # what makes the spans — and the baggage span processor's registration — exist at all.
+    "aws-opentelemetry-distro>=0.18.0",
+    # A CDP client only. No browser binary is installed: the browser runs on the AgentCore
+    # side of the connection, which is the whole point of the Browser primitive.
+    "playwright",
+    "boto3",
+]
