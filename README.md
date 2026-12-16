@@ -250,7 +250,9 @@ editing the plan, not the script.
 
 `--run-name` (default `traffic-<UTC timestamp>`) names the run. Its sessions' ids start
 with `finres-<run name>-b<N>-`, so they can be found in the console, and its output goes to
-`.runs/<run name>/` (git-ignored; `--out` takes an explicit path instead): `progress.log`,
+`.runs/<run name>/` (git-ignored; `--out` takes an explicit path instead). A run name whose
+folder already holds a run is refused, and `--dry-run` writes to a temporary folder so the
+name stays free. The folder gets `progress.log`,
 `plan-manifest.json` mapping every batch to its scenario, and one log and run manifest per
 batch. The run stops if the machine sleeps or the credentials expire; `caffeinate -i` keeps
 a Mac awake. Every batch is real Bedrock usage in your account, roughly $0.08 per

@@ -16,14 +16,18 @@
 # --out     an explicit output directory instead of .runs/<run name>.
 # --batches, --interval  override the plan's batches / interval_seconds, e.g. a trial:
 #           --batches 9 --interval 30 runs every rotation scenario once in ~8 minutes.
-# --dry-run expand the plan and dry-run one batch of each scenario; send nothing.
+# --dry-run expand the plan and dry-run one batch of each scenario; send nothing. Writes
+#           to a temporary folder, so the run name stays free for the real run.
+#
+# A run name (or --out) whose folder already holds files is refused: reusing it would
+# overwrite that run's logs and mix two runs' sessions under one prefix.
 #
 # Long runs: `caffeinate -i nohup e2e/drive/steady_traffic.sh --config ... >/dev/null 2>&1 &`
 # The script prints the output folder first; `tail <folder>/progress.log` to follow it.
 set -u
 zmodload zsh/datetime   # EPOCHSECONDS
 SCRIPT=${0:A}   # captured here: inside a function zsh's $0 is the function name
-usage() { sed -n '2,22p' "$SCRIPT" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,26p' "$SCRIPT" | sed 's/^# \{0,1\}//'; exit 2; }
 
 REPO_ROOT=${SCRIPT:h:h:h}
 CONFIG="" PLAN="$REPO_ROOT/config/traffic-plan.json" OUT="" DRY_RUN=0
@@ -46,6 +50,12 @@ done
   print -u2 -r -- "--run-name must be 1-40 letters, digits, '-' or '_' (it is a folder name and a session id prefix)"; exit 2; }
 [[ -n $OUT ]] || OUT="$REPO_ROOT/.runs/$RUN_NAME"
 CONFIG=${CONFIG:A} PLAN=${PLAN:A} OUT=${OUT:A}
+if (( DRY_RUN )); then
+  OUT=$(mktemp -d "${${TMPDIR:-/tmp}%/}/steady-traffic-dry-run.XXXXXX") || exit 1
+elif [[ -d $OUT && -n $(ls -A "$OUT" 2>/dev/null) ]]; then
+  print -u2 -r -- "$OUT already holds a run. Choose another --run-name (or --out); reusing it would overwrite that run's logs and reuse its session id prefix finres-$RUN_NAME-."
+  exit 2
+fi
 cd "$REPO_ROOT" || exit 1
 
 # Validate and expand the whole plan before sending anything.
