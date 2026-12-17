@@ -287,10 +287,16 @@ propagation held for that run.
 
 ### Was the money well spent?
 
-A dollar figure says what a session cost. It does not say whether the money bought anything.
-`uv run python -m efficiency` scores each session's cost against that session's outcome, through a
-**code-based AgentCore custom evaluator** at `SESSION` level — a Lambda the deployer creates
-and drives on demand with `Evaluate`:
+A dollar figure says what a session cost, not whether the money bought anything. Two sessions
+in one measured window cost 0.514596 and 0.526079 USD, 2.2% apart, yet the first succeeded and
+the second failed. Across that window, cost per successful session was 1.096145 USD against an
+average of 0.548072 USD: half the spend bought nothing.
+
+`uv run python -m efficiency` scores each session's cost against its outcome. It joins the
+session's spans to the orchestrator's `Builtin.GoalSuccessRate` result and compares the cost
+with a baseline, the median cost of the cohort's successful sessions. A **code-based AgentCore
+custom evaluator**, which `deploy apply` creates, then labels each session `Efficient`,
+`Costly success`, `Cheap failure`, `Wasted spend` or `Unscored`:
 
 ```bash
 uv run python -m efficiency --config config/mine.toml --dry-run          # the plan, no AWS client
@@ -298,20 +304,9 @@ uv run python -m efficiency --config config/mine.toml \
     --start 2026-12-01T22:14:42Z --end 2026-12-01T23:00:56Z        # score a window
 ```
 
-Each session comes back `Efficient`, `Costly success`, `Cheap failure`, `Wasted spend` or
-`Unscored`, with the cohort's baseline and its cost per successful session beside it. On one
-measured window of ten sessions a session that cost 0.514596 USD succeeded while one that
-cost 0.526079 USD failed — 2.2% apart, opposite verdicts — which is the case a dollar column
-cannot rank. Over that cohort, cost per successful session was 1.096145 USD against an
-average session cost of 0.548072 USD: half the spend bought nothing.
-
-Two limits the report states in its own output rather than leaving you to infer. It does
-not compute cost per turn, because the span stream carries no turn marker that holds; and
-it does not compute per-agent cost *inside* a session — that axis is the console's, from
-the per-runtime attribution above. `--score-locally` runs the evaluator's scoring functions
-in process instead of calling `Evaluate`, which is the path before `apply` has created the
-evaluator; every row is then labelled `local` so a local verdict is never mistaken for one
-the service returned.
+[`efficiency/README.md`](efficiency/README.md) covers the metric and how it is implemented,
+choosing a baseline and tolerance, joining the outcome on the right keys, every flag, how to
+read the results, and the limits.
 
 ## 5. Teardown
 
